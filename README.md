@@ -130,7 +130,7 @@ Sentinel-AI/
 Clone the repository:
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/Sentinel-AI.git
+git clone https://github.com/Ruthvik2910/Sentinel-AI.git
 cd Sentinel-AI
 ```
 
