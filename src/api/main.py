@@ -1,4 +1,3 @@
-
 # Import FastAPI to create the API application.
 from fastapi import FastAPI, HTTPException
 
@@ -20,7 +19,7 @@ from src.config import settings
 # Import the Pydantic schema for incoming audit requests.
 from src.api.schemas import CallAuditRequest
 
-# Import the complete audit pipeline.
+from src.ingestion.ingestion_service import process_audit_request
 from src.evaluation.audit_pipeline import run_audit
 
 # Import reservation and persistence functions.
@@ -191,9 +190,9 @@ def submit_audit(request: CallAuditRequest):
 
         # Execute deterministic and Gemini semantic evaluation.
         try:
-            result = run_audit(
-                request.transcript,
-                use_semantic=True,
+            result = process_audit_request(
+                request,
+                audit_function=run_audit,
             )
 
         finally:
