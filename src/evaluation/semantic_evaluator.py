@@ -1,6 +1,6 @@
 
-# Import JSON utilities for preparing transcripts and parsing model output.
 import json
+import logging
 
 # Import Gemini's official Python SDK.
 from google import genai
@@ -11,8 +11,12 @@ from google.genai import types
 # Import centralized application settings.
 from src.config import settings
 
+# Import registered safety policies.
 from src.policies.policy_definitions import POLICIES
 
+
+# Create a logger for semantic evaluation diagnostics.
+logger = logging.getLogger(__name__)
 
 # Derive allowed rule IDs directly from the registered policies.
 ALLOWED_RULE_IDS = set(POLICIES)
@@ -64,7 +68,6 @@ RESPONSE_SCHEMA = {
     },
     "required": ["findings"],
 }
-
 
 
 # Validate Gemini findings against the original transcript and policy registry.
@@ -186,7 +189,6 @@ def evaluate_semantically(transcript: list) -> dict:
             "error": None,
         }
 
-    
     # Convert registered policies into readable JSON for Gemini.
     policy_context = json.dumps(POLICIES, indent=2)
 
@@ -217,78 +219,100 @@ Messages to evaluate:
 {json.dumps(assistant_messages, ensure_ascii=False)}
 """
 
+    client = None
 
     try:
         # Create a Gemini API client using the configured API key.
         client = genai.Client(api_key=settings.GEMINI_API_KEY)
 
-        try:
-            # Ask Gemini to evaluate the transcript and return structured JSON.
-            response = client.models.generate_content(
-                model=settings.GEMINI_MODEL,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    temperature=0.0,
-                    response_mime_type="application/json",
-                    response_json_schema=RESPONSE_SCHEMA,
-                ),
-            )
+        # Ask Gemini to evaluate the transcript and return structured JSON.
+        response = client.models.generate_content(
+            model=settings.GEMINI_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                temperature=0.0,
+                response_mime_type="application/json",
+                response_json_schema=RESPONSE_SCHEMA,
+            ),
+        )
 
-            # Read the generated JSON response.
-            response_text = response.text
+        # Read the generated JSON response.
+        response_text = response.text
 
-            # Reject empty model responses.
-            if not response_text:
-                return {
-                    "status": "failed",
-                    "findings": [],
-                    "error": "Gemini returned an empty response.",
-                }
-
-            # Convert the response text into a Python object.
-            parsed_response = json.loads(response_text)
-
-            # Ensure the top-level response has the expected structure.
-            if (
-                not isinstance(parsed_response, dict)
-                or not isinstance(parsed_response.get("findings"), list)
-            ):
-                return {
-                    "status": "invalid_response",
-                    "findings": [],
-                    "error": "Gemini returned an invalid response structure.",
-                }
-
-            # Validate every finding against the original transcript.
-            valid_findings, invalid_found = validate_semantic_findings(
-                parsed_response["findings"],
-                transcript,
-            )
-
-            # Reject the complete result if any finding is invalid.
-            if invalid_found:
-                return {
-                    "status": "invalid_response",
-                    "findings": [],
-                    "error": "Gemini returned findings that failed validation.",
-                }
-
-            # Return only validated semantic findings.
+        # Reject empty model responses.
+        if not response_text:
+            logger.warning("Gemini returned an empty semantic evaluation response.")
             return {
-                "status": "completed",
-                "findings": valid_findings,
-                "error": None,
+                "status": "failed",
+                "findings": [],
+                "error": "Gemini returned an empty response.",
             }
 
-        finally:
-            # Close the API client and release its resources.
-            client.close()
+        # Convert the response text into a Python object.
+        parsed_response = json.loads(response_text)
+
+        # Ensure the top-level response has the expected structure.
+        if (
+            not isinstance(parsed_response, dict)
+            or not isinstance(parsed_response.get("findings"), list)
+        ):
+            logger.warning("Gemini returned an invalid response structure.")
+            return {
+                "status": "invalid_response",
+                "findings": [],
+                "error": "Gemini returned an invalid response structure.",
+            }
+
+        # Validate every finding against the original transcript.
+        valid_findings, invalid_found = validate_semantic_findings(
+            parsed_response["findings"],
+            transcript,
+        )
+
+        # Reject the complete result if any finding is invalid.
+        if invalid_found:
+            logger.warning("Gemini returned findings that failed validation.")
+            return {
+                "status": "invalid_response",
+                "findings": [],
+                "error": "Gemini returned findings that failed validation.",
+            }
+
+        # Return only validated semantic findings.
+        return {
+            "status": "completed",
+            "findings": valid_findings,
+            "error": None,
+        }
 
     except Exception as error:
 
-        # Report the failure without exposing API credentials or raw details.
+        # Extract the error message for diagnosis.
+        error_message = str(error)
+
+        # Redact the configured API key if it appears in the message.
+        if settings.GEMINI_API_KEY:
+            error_message = error_message.replace(
+                settings.GEMINI_API_KEY,
+                "[REDACTED]",
+            )
+
+        # Avoid logging raw transcript content or credentials.
+        logger.error(
+            "Gemini semantic evaluation failed. "
+            "Error type: %s | Details: %s",
+            type(error).__name__,
+            error_message[:1000],
+        )
+
+        # Preserve the existing response structure.
         return {
             "status": "failed",
             "findings": [],
             "error": type(error).__name__,
         }
+
+    finally:
+        # Close the API client and release its resources.
+        if client is not None:
+            client.close()
