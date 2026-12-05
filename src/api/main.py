@@ -19,7 +19,10 @@ from src.config import settings
 # Import the Pydantic schema for incoming audit requests.
 from src.api.schemas import CallAuditRequest
 
-from src.ingestion.ingestion_service import process_audit_request
+from src.ingestion.ingestion_service import (
+    process_audit_request,
+    reserve_call_audit,
+)
 from src.evaluation.audit_pipeline import run_audit
 
 # Import reservation and persistence functions.
@@ -128,14 +131,7 @@ def health_check():
 @app.post("/audit")
 def submit_audit(request: CallAuditRequest):
 
-    # Convert the validated request into JSON-compatible data.
-    request_data = request.model_dump(mode="json")
-
-    # Generate a fingerprint representing the complete request.
-    fingerprint = generate_request_fingerprint(request_data)
-
-    # Atomically reserve the call ID before running the audit.
-    reservation = reserve_audit(request.call_id, fingerprint)
+    fingerprint, reservation = reserve_call_audit(request)
 
     # Reject reuse of a call ID with different request content.
     if reservation["status"] == "conflict":
