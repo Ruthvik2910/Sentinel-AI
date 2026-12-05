@@ -4,25 +4,26 @@ import hashlib
 # Generate unique ownership tokens for audit reservations.
 import uuid
 
-# Import json to serialize request data and store audit results.
+# Serialize and deserialize audit request data.
 import json
 
-# Import os to read the optional database path from environment variables.
+# Read optional database configuration.
 import os
 
-# Import sqlite3 to provide persistent, transactional storage.
+# Provide persistent transactional storage.
 import sqlite3
 
-# Import Path to construct database paths safely.
+# Construct database paths safely.
 from pathlib import Path
+
+# Manage database connection lifecycle.
 from contextlib import contextmanager
 
 
 # Find the project's root directory.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-# Allow the database location to be configured through an environment variable.
-# Otherwise, store the database inside the project's data directory.
+# Read the configured database path or use the default.
 DATABASE_PATH = Path(
     os.getenv(
         "SENTINEL_DB_PATH",
@@ -36,14 +37,15 @@ RESERVATION_LEASE_SECONDS = 60
 # Interval between reservation heartbeat updates.
 HEARTBEAT_INTERVAL_SECONDS = 15
 
-
-# Create the database directory if it does not already exist.
+# Ensure the database directory exists.
 DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 
 @contextmanager
 def get_connection():
-    # Open a SQLite connection with a timeout for concurrent access.
+    """Open and safely manage a SQLite database connection."""
+
+    # Open a connection with a timeout for concurrent access.
     connection = sqlite3.connect(
         DATABASE_PATH,
         timeout=30,
@@ -52,9 +54,6 @@ def get_connection():
     try:
         # Enable dictionary-like access to database rows.
         connection.row_factory = sqlite3.Row
-
-        # Enable write-ahead logging for improved concurrency.
-        connection.execute("PRAGMA journal_mode=WAL")
 
         # Provide the connection to the calling function.
         yield connection
@@ -70,14 +69,18 @@ def get_connection():
         raise
 
     finally:
-        # Always close the database connection.
+        # Always close the connection.
         connection.close()
 
 
-# Create or upgrade the database table.
 def initialize_storage():
-    # Open a database connection.
+    """Create or upgrade the audit database."""
+
     with get_connection() as connection:
+
+        # Enable WAL mode once during initialization,
+        # instead of executing this PRAGMA on every connection.
+        connection.execute("PRAGMA journal_mode=WAL")
 
         # Create the audit table if it does not exist.
         connection.execute(
@@ -100,15 +103,13 @@ def initialize_storage():
             "PRAGMA table_info(audit_records)"
         ).fetchall()
 
-        # Collect the names of existing columns.
+        # Collect existing column names.
         column_names = {
             column["name"] for column in columns
         }
 
-        # Upgrade older databases without deleting existing records.
+        # Upgrade older databases without deleting records.
         if "reservation_token" not in column_names:
-
-            # Add the ownership-token column to the existing table.
             connection.execute(
                 """
                 ALTER TABLE audit_records
@@ -117,13 +118,14 @@ def initialize_storage():
             )
 
 
-# Initialize the database when this module is imported.
+# Initialize storage when this module is imported.
 initialize_storage()
 
 
-# Generate a stable fingerprint for the complete request.
 def generate_request_fingerprint(request_data: dict) -> str:
-    # Serialize the request with sorted keys for consistent hashing.
+    """Generate a stable SHA-256 fingerprint for a request."""
+
+    # Serialize the request with sorted keys.
     serialized_data = json.dumps(
         request_data,
         sort_keys=True,
@@ -131,21 +133,21 @@ def generate_request_fingerprint(request_data: dict) -> str:
         default=str,
     )
 
-    # Return a SHA-256 fingerprint of the serialized request.
+    # Return the SHA-256 fingerprint.
     return hashlib.sha256(
         serialized_data.encode("utf-8")
     ).hexdigest()
 
 
-# Atomically reserve a call ID before starting its audit.
 def reserve_audit(call_id: str, fingerprint: str) -> dict:
-    # Open a database connection.
+    """Atomically reserve a call ID before starting its audit."""
+
     with get_connection() as connection:
 
         # Acquire a write transaction to prevent simultaneous reservations.
         connection.execute("BEGIN IMMEDIATE")
 
-        # Retrieve the existing audit record, if one exists.
+        # Retrieve an existing audit record.
         existing = connection.execute(
             """
             SELECT
@@ -159,12 +161,11 @@ def reserve_audit(call_id: str, fingerprint: str) -> dict:
             (call_id,),
         ).fetchone()
 
-        # Generate a unique ownership token for this reservation attempt.
+        # Generate a unique ownership token.
         reservation_token = str(uuid.uuid4())
 
-        # Create a new reservation if this call ID has never been used.
+        # Create a new reservation if this call ID is unused.
         if existing is None:
-
             connection.execute(
                 """
                 INSERT INTO audit_records (
@@ -187,7 +188,7 @@ def reserve_audit(call_id: str, fingerprint: str) -> dict:
         if existing["fingerprint"] != fingerprint:
             return {"status": "conflict"}
 
-        # Return the cached result if the audit is already completed.
+        # Return the cached result if the audit is completed.
         if existing["status"] == "completed":
             return {
                 "status": "completed",
@@ -207,7 +208,7 @@ def reserve_audit(call_id: str, fingerprint: str) -> dict:
             ),
         ).fetchone()["is_expired"]
 
-        # Keep the existing reservation if its lease is still active.
+        # Keep the existing reservation if its lease is active.
         if not expired:
             return {"status": "in_progress"}
 
@@ -230,27 +231,26 @@ def reserve_audit(call_id: str, fingerprint: str) -> dict:
             ),
         )
 
-        # Ensure that the expired reservation was successfully reclaimed.
+        # Ensure the expired reservation was successfully reclaimed.
         if cursor.rowcount != 1:
             return {"status": "in_progress"}
 
-        # Return the new ownership token to the worker.
         return {
             "status": "reserved",
             "reservation_token": reservation_token,
         }
 
-# Refresh a reservation only when the worker still owns it.
+
 def refresh_audit_heartbeat(
     call_id: str,
     fingerprint: str,
     reservation_token: str,
 ) -> bool:
+    """Refresh a reservation only when the worker still owns it."""
 
-    # Open a database connection.
     with get_connection() as connection:
 
-        # Refresh only the reservation matching all ownership details.
+        # Update only the reservation matching all ownership details.
         cursor = connection.execute(
             """
             UPDATE audit_records
@@ -264,20 +264,20 @@ def refresh_audit_heartbeat(
             (call_id, fingerprint, reservation_token),
         )
 
-        # Return True only if the current worker owns the reservation.
         return cursor.rowcount == 1
 
-# Save the audit result only when the worker still owns the reservation.
+
 def save_audit_result(
     call_id: str,
     fingerprint: str,
     reservation_token: str,
     result: dict,
 ):
+    """Save the result only when this worker owns the reservation."""
+
     # Convert the result dictionary into JSON.
     serialized_result = json.dumps(result)
 
-    # Open a database connection.
     with get_connection() as connection:
 
         # Complete only the reservation belonging to this worker.
@@ -311,13 +311,14 @@ def save_audit_result(
                 "or owned by another worker."
             )
 
-# Release a reservation only when the worker still owns it.
+
 def release_audit(
     call_id: str,
     fingerprint: str,
     reservation_token: str,
 ):
-    # Open a database connection.
+    """Release a reservation only when this worker owns it."""
+
     with get_connection() as connection:
 
         # Delete only this worker's unfinished reservation.
@@ -332,10 +333,12 @@ def release_audit(
             """,
             (call_id, fingerprint, reservation_token),
         )
-# Clear storage between automated tests.
+
+
 def clear_audit_storage():
-    # Open a database connection.
+    """Clear audit records between automated tests."""
+
     with get_connection() as connection:
 
-        # Delete all audit records without deleting the database itself.
+        # Delete records without deleting the database itself.
         connection.execute("DELETE FROM audit_records")

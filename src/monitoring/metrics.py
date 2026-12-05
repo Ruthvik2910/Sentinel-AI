@@ -1,3 +1,5 @@
+import os
+import redis
 
 from src.queue.redis_client import redis_client
 from src.queue.audit_queue import (
@@ -9,17 +11,30 @@ from src.queue.audit_queue import (
 
 METRICS_KEY = "sentinel:metrics"
 
+# Keep monitoring writes isolated from the audit queue connection.
+metrics_client = redis.Redis(
+    host=os.getenv("REDIS_HOST", "localhost"),
+    port=int(os.getenv("REDIS_PORT", "6379")),
+    db=0,
+    decode_responses=True,
+    socket_connect_timeout=0.5,
+    socket_timeout=0.5,
+    retry_on_timeout=False,
+)
+
 
 def record_metric(name: str, amount: int = 1) -> None:
-    """Increment a monitoring counter."""
-    redis_client.hincrby(METRICS_KEY, name, amount)
+    """Increment a monitoring counter using a bounded connection."""
+    metrics_client.hincrby(METRICS_KEY, name, amount)
 
 
 def get_metrics() -> dict:
     """Return audit, queue, and processing-time metrics."""
 
-    counters = redis_client.hgetall(METRICS_KEY)
+    # Read counters from the dedicated metrics connection.
+    counters = metrics_client.hgetall(METRICS_KEY)
 
+    # Read queue-specific information from the queue connection.
     try:
         pending = redis_client.xpending(
             AUDIT_STREAM_NAME,
