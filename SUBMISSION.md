@@ -3,7 +3,7 @@
 **Candidate Name:** Polu Ruthvik Reddy  
 **Institution & Roll Identifier:** VIT-AP University | 23BCE7260  
 **GitHub Repository:** https://github.com/Ruthvik2910/Sentinel-AI  
-**Target Commit Hash:** `3c17b94`
+**Target Commit Hash:** `0af6c15`
 
 ## 1. Problem Definition
 
