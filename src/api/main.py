@@ -1,3 +1,4 @@
+
 # Import FastAPI to create the API application.
 from fastapi import FastAPI, HTTPException
 
@@ -7,7 +8,7 @@ from contextlib import asynccontextmanager
 # Import threading utilities to maintain reservation ownership.
 from threading import Event, Thread
 
-# Import logging to record heartbeat failures.
+# Import logging to record application errors.
 import logging
 
 # Import the policy registry validator.
@@ -19,21 +20,25 @@ from src.config import settings
 # Import the Pydantic schema for incoming audit requests.
 from src.api.schemas import CallAuditRequest
 
+# Import ingestion and audit processing functions.
 from src.ingestion.ingestion_service import (
     process_audit_request,
     reserve_call_audit,
 )
+
 from src.evaluation.audit_pipeline import run_audit
 
 # Import reservation and persistence functions.
 from src.database.idempotency import (
-    generate_request_fingerprint,
     reserve_audit,
     refresh_audit_heartbeat,
     save_audit_result,
     release_audit,
     HEARTBEAT_INTERVAL_SECONDS,
 )
+
+# Import monitoring metrics.
+from src.monitoring.metrics import get_metrics
 
 
 # Create a logger for API and heartbeat errors.
@@ -125,6 +130,24 @@ def health_check():
         "status": "healthy",
         "application": settings.APP_NAME,
     }
+
+
+# Monitoring endpoint for audit and queue metrics.
+@app.get("/metrics")
+def metrics_endpoint():
+    try:
+        return {
+            "status": "success",
+            "metrics": get_metrics(),
+        }
+
+    except Exception:
+        logger.exception("Failed to retrieve monitoring metrics")
+
+        raise HTTPException(
+            status_code=503,
+            detail="Monitoring metrics are temporarily unavailable.",
+        )
 
 
 # Receive a voice-call audit request and execute the audit pipeline.
