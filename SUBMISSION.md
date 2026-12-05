@@ -2,98 +2,78 @@
 
 **Candidate Name:** Polu Ruthvik Reddy  
 **Institution & Roll Identifier:** VIT-AP University | 23BCE7260  
-**GitHub Repository Link:** https://github.com/Ruthvik2910/Sentinel-AI  
-**Target Commit Hash:** [UPDATE WITH FINAL COMMIT SHA]
+**GitHub Repository:** https://github.com/Ruthvik2910/Sentinel-AI  
+**Target Commit Hash:** `3c17b94`
 
 ## 1. Problem Definition
 
-Autonomous voice agents handle large volumes of conversations and may generate responses that violate safety policies or operational constraints. At a scale of 100,000 daily calls, manually reviewing every interaction is impractical.
-
-Sentinel AI addresses this problem through an automated transcript-auditing framework that identifies policy violations, evaluates safety risks, and verifies critical system invariants.
+Autonomous voice agents handle large volumes of conversations, creating challenges in maintaining policy compliance, safety, and reliability. Sentinel AI provides an automated framework to audit voice-agent transcripts, detect policy violations, identify safety risks, and verify system invariants. The architecture targets the challenge workload of 100,000 daily calls.
 
 ## 2. Solution Approach with Use Case
 
-Sentinel AI processes submitted conversation transcripts through an automated audit pipeline.
+A client submits a voice-agent transcript containing conversation messages and metadata. Sentinel AI validates the request, assigns an audit reservation, and processes it through the audit pipeline.
 
-**Workflow:**
-1. A client submits a transcript through the FastAPI interface.
-2. The API validates the request and accepts the audit job.
-3. Redis Streams queues the job for asynchronous processing.
-4. A background worker retrieves and processes the job.
-5. The audit pipeline applies deterministic policy rules and AI-assisted semantic evaluation.
-6. LangGraph coordinates the audit stages.
-7. Findings and invariant violations are generated and made available through the API.
+The framework combines deterministic rule-based checks with Gemini-powered semantic evaluation to identify policy violations and contextual safety issues. Audit results are stored and made available through an API.
 
-**Engineering trade-offs:**
-- Deterministic rules are used for critical checks to provide predictable and reproducible results.
-- AI-assisted semantic evaluation handles contextual violations that are difficult to capture using fixed rules.
-- Asynchronous processing improves request responsiveness and separates ingestion from audit execution.
-- Redis introduces an additional infrastructure dependency but enables distributed processing.
+Key design decisions:
+- Redis Streams separates request ingestion from background processing.
+- Deterministic rules handle critical policy checks, while semantic evaluation handles contextual cases.
+- SQLite provides persistent audit and idempotency records.
+- Retry and recovery mechanisms improve reliability.
 
 ## 3. User Interface Design
 
-The current implementation exposes a FastAPI interface and API documentation for submitting and inspecting audit operations. A dedicated graphical dashboard is not included in the current implementation.
+The project exposes REST APIs with interactive Swagger documentation through FastAPI at `/docs`. Users can submit audit requests, monitor asynchronous processing, and retrieve audit results. A dedicated graphical dashboard is not currently implemented.
 
 ## 4. System Architecture & Technical Approach
 
-**Technology stack:**
-- Python 3.13
-- FastAPI for API development
-- Redis Streams for asynchronous job processing
-- LangGraph for workflow orchestration
-- Google Gemini for semantic evaluation
-- Docker and Docker Compose for deployment
-- Pytest for automated testing
+**Technology stack:** Python 3.13, FastAPI, Redis Streams, SQLite, LangGraph, Google Gemini, Pydantic, Docker, and Pytest.
 
-The architecture separates API ingestion, queue management, background workers, policy evaluation, semantic analysis, and monitoring.
+The architecture consists of:
+1. FastAPI ingestion layer for request validation and reservation.
+2. Redis Streams for bounded asynchronous job processing.
+3. Background workers for audit execution.
+4. LangGraph-orchestrated audit workflow.
+5. Deterministic rule engine and Gemini semantic evaluator.
+6. SQLite persistence for audit results and idempotency information.
 
-Redis Streams consumer groups support distributed job consumption. Acknowledgements, retry handling, failed-job tracking, and abandoned-job recovery improve processing reliability.
+Request fingerprints and reservation tokens protect against duplicate processing. Consumer groups, retries, failed-job handling, and abandoned-job recovery support queue reliability.
 
-Deterministic policy checks provide consistent results, while semantic evaluation adds contextual analysis. Audit findings retain supporting evidence to improve traceability.
+At 100,000 calls per day, the average arrival rate is approximately 1.16 calls per second. This is a workload design reference, not a measured capacity claim.
 
 ## 5. Invariants, Concurrency & Edge Conditions
 
-The framework targets the following invariants:
+The system is designed around the following invariants:
+- Idempotent handling of repeated audit requests.
+- Audit-result persistence before queue acknowledgement.
+- Evidence traceability for audit findings.
+- Bounded outstanding queue capacity.
+- Reservation ownership and heartbeat validation.
+- Recovery of abandoned pending jobs.
+- Explicit handling of failed and incomplete requests.
 
-- **Audit completeness:** Accepted jobs must be processed or explicitly accounted for through failure handling.
-- **Idempotency:** Repeated submissions must not produce duplicate audit processing where the idempotency mechanism applies.
-- **Evidence traceability:** Findings should retain evidence supporting the identified violation.
-- **Policy consistency:** Audit decisions should follow the configured policy rules.
-- **No silent failures:** Processing failures must be recorded and handled.
-- **Concurrency safety:** Multiple workers must coordinate through Redis consumer groups and message acknowledgements.
-
-The automated suite covers API behaviour, policy rules, audit pipelines, semantic evaluation, idempotency, adversarial inputs, and invariant conditions.
-
-**Current test result:** 91 tests passed, with 1 warning.
+Testing covers request validation, duplicate requests, concurrent submissions, reservation handling, and queue-related behavior.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 
-The project has been tested using Docker Compose with Python 3.13, Redis 7 Alpine, and the configured API and worker services.
+The current automated test suite reports **91 passed, 2 warnings**.
 
-The API, Redis connection, worker startup, metrics endpoint, and an end-to-end queued audit were verified.
+The asynchronous pipeline was manually verified using Docker Compose: a request was accepted with HTTP 202, processed by the background worker, persisted successfully, and retrieved through the status endpoint with HTTP 200.
 
-The automated test suite reports 91 passing tests.
+Environment: Python 3.13.2, Docker Desktop with WSL2, Redis 7 Alpine, SQLite, and Gemini semantic evaluation.
 
-Large-scale load benchmarks and statistically validated latency percentiles have not yet been established. Throughput, P50/P95/P99 latency, queue backlog under burst workloads, and precision/recall measurements remain to be benchmarked. No unmeasured performance figures are claimed.
+Large-scale throughput, P50/P95/P99 latency, precision, recall, F1 score, and burst-load benchmarks have not yet been experimentally established. No unmeasured performance figures are claimed.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 
-Redis Streams and asynchronous workers separate incoming requests from audit execution, allowing worker capacity to scale independently.
+SQLite provides simple persistent storage and is suitable for the current prototype, but concurrent writes may become a bottleneck at higher throughput. Gemini semantic evaluation introduces external API latency and rate-limit dependencies. Redis Streams provides asynchronous decoupling but requires monitoring of pending jobs and queue backlog.
 
-The current architecture prioritizes modularity, reliability, and traceability over premature optimization.
-
-At 10× throughput, potential bottlenecks include Redis queue capacity, worker concurrency, semantic model API latency, rate limits, and database operations.
-
-Proposed improvements include horizontal worker scaling, queue partitioning, persistent Redis configuration, database indexing, bounded retries, and controlled concurrency for external model requests.
-
-The 100,000-calls-per-day target is an architectural design objective, not a demonstrated production benchmark.
+At 10× the target workload, likely bottlenecks include LLM API throughput, worker concurrency, Redis backlog, and SQLite write contention. Proposed improvements include horizontally scaling workers, introducing PostgreSQL for concurrent persistence, batching where appropriate, and adding distributed monitoring and rate-limit controls.
 
 ## 8. AI Assistance Audit Log
 
-AI development assistance was used during implementation for architectural exploration, code generation, debugging, and documentation. Tools included ChatGPT and Google Gemini.
+AI development assistance, including ChatGPT, was used for architecture refinement, implementation guidance, debugging, and documentation. Google Gemini was used as the semantic evaluation engine.
 
-One identified issue involved Redis consumer-group recovery. The worker initially encountered a `NOGROUP` error when attempting to recover abandoned messages before the consumer group existed.
+One implementation issue involved separate SQLite filesystems in the API and worker containers. The worker could not access the API's reservation records, causing audit persistence failures. This was diagnosed through Docker worker logs and corrected by mounting a shared named Docker volume at `/app/data` in both containers. The end-to-end asynchronous audit flow subsequently completed successfully. 
 
-The issue was diagnosed as an initialization-order problem. Consumer-group creation was moved ahead of abandoned-message recovery, ensuring that recovery operations execute against an initialized group.
-
-AI-generated suggestions were reviewed and tested rather than accepted without verification.
+AI-generated suggestions were reviewed against actual execution results and automated tests rather than accepted without verification.
