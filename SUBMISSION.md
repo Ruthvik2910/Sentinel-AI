@@ -1,101 +1,99 @@
-# Sentinel AI – AI Voice Agent Safety & Invariant Verification
+# Problem 4 – AI Voice Agent Safety & Invariant Verification
 
-## 1. Problem Understanding
+**Candidate Name:** Polu Ruthvik Reddy  
+**Institution & Roll Identifier:** VIT-AP University | 23BCE7260  
+**GitHub Repository Link:** https://github.com/Ruthvik2910/Sentinel-AI  
+**Target Commit Hash:** [UPDATE WITH FINAL COMMIT SHA]
 
-Autonomous voice agents can generate responses that violate safety policies, expose sensitive information, or provide misleading guidance. At scale, manually reviewing every interaction is inefficient and unreliable.
+## 1. Problem Definition
 
-Sentinel AI addresses this challenge through an asynchronous auditing framework that evaluates voice-agent transcripts, identifies policy violations, and verifies critical operational invariants.
+Autonomous voice agents handle large volumes of conversations and may generate responses that violate safety policies or operational constraints. At a scale of 100,000 daily calls, manually reviewing every interaction is impractical.
 
-The system focuses on reliable auditing rather than controlling the voice agent itself.
+Sentinel AI addresses this problem through an automated transcript-auditing framework that identifies policy violations, evaluates safety risks, and verifies critical system invariants.
 
-## 2. Proposed Solution
+## 2. Solution Approach with Use Case
 
-Sentinel AI combines deterministic rule-based evaluation with AI-assisted semantic analysis.
+Sentinel AI processes submitted conversation transcripts through an automated audit pipeline.
 
-The system accepts audit requests through FastAPI and places them into a Redis Streams queue. Independent workers retrieve jobs and execute the audit pipeline.
+**Workflow:**
+1. A client submits a transcript through the FastAPI interface.
+2. The API validates the request and accepts the audit job.
+3. Redis Streams queues the job for asynchronous processing.
+4. A background worker retrieves and processes the job.
+5. The audit pipeline applies deterministic policy rules and AI-assisted semantic evaluation.
+6. LangGraph coordinates the audit stages.
+7. Findings and invariant violations are generated and made available through the API.
 
-The evaluation process includes:
+**Engineering trade-offs:**
+- Deterministic rules are used for critical checks to provide predictable and reproducible results.
+- AI-assisted semantic evaluation handles contextual violations that are difficult to capture using fixed rules.
+- Asynchronous processing improves request responsiveness and separates ingestion from audit execution.
+- Redis introduces an additional infrastructure dependency but enables distributed processing.
 
-- Policy-based rule evaluation.
-- Semantic evaluation for contextual safety analysis.
-- Invariant verification.
-- Audit result generation and evidence-oriented findings.
-- Retry and failed-job handling.
+## 3. User Interface Design
 
-LangGraph provides structured orchestration for the multi-stage audit workflow. Deterministic Python checks remain authoritative for critical safety conditions.
+The current implementation exposes a FastAPI interface and API documentation for submitting and inspecting audit operations. A dedicated graphical dashboard is not included in the current implementation.
 
-## 3. Architecture
+## 4. System Architecture & Technical Approach
 
-**Processing flow:**
+**Technology stack:**
+- Python 3.13
+- FastAPI for API development
+- Redis Streams for asynchronous job processing
+- LangGraph for workflow orchestration
+- Google Gemini for semantic evaluation
+- Docker and Docker Compose for deployment
+- Pytest for automated testing
 
-Voice Agent / Client → FastAPI → Redis Streams → Audit Worker → Audit Pipeline → Rule Engine and Semantic Evaluator → Invariant Verification → Audit Results.
+The architecture separates API ingestion, queue management, background workers, policy evaluation, semantic analysis, and monitoring.
 
-The architecture separates ingestion from processing, allowing the API to accept requests without waiting for the complete audit operation.
+Redis Streams consumer groups support distributed job consumption. Acknowledgements, retry handling, failed-job tracking, and abandoned-job recovery improve processing reliability.
 
-Redis Streams provides message persistence during normal Redis operation, consumer groups, acknowledgements, and abandoned-job recovery.
+Deterministic policy checks provide consistent results, while semantic evaluation adds contextual analysis. Audit findings retain supporting evidence to improve traceability.
 
-Docker Compose coordinates the API, Redis, and worker services.
+## 5. Invariants, Concurrency & Edge Conditions
 
-## 4. Invariants and Verification
+The framework targets the following invariants:
 
-The framework considers the following invariants:
+- **Audit completeness:** Accepted jobs must be processed or explicitly accounted for through failure handling.
+- **Idempotency:** Repeated submissions must not produce duplicate audit processing where the idempotency mechanism applies.
+- **Evidence traceability:** Findings should retain evidence supporting the identified violation.
+- **Policy consistency:** Audit decisions should follow the configured policy rules.
+- **No silent failures:** Processing failures must be recorded and handled.
+- **Concurrency safety:** Multiple workers must coordinate through Redis consumer groups and message acknowledgements.
 
-1. **Audit Completeness:** Accepted jobs must be processed or explicitly accounted for through failure handling.
-2. **Idempotency:** Duplicate requests should not result in unintended duplicate audit effects.
-3. **Evidence Traceability:** Findings should retain references to the evidence supporting them.
-4. **Policy Consistency:** Evaluations should follow defined policy rules.
-5. **No Silent Failures:** Processing failures must be visible and handled.
-6. **Concurrency Safety:** Multiple workers must not incorrectly acknowledge the same pending job.
-7. **Bounded Processing:** Outstanding jobs are limited to prevent uncontrolled queue growth.
+The automated suite covers API behaviour, policy rules, audit pipelines, semantic evaluation, idempotency, adversarial inputs, and invariant conditions.
 
-These invariants are addressed through dedicated verification logic, Redis operations, and automated tests.
+**Current test result:** 91 tests passed, with 1 warning.
 
-## 5. Concurrency and Failure Handling
+## 6. Empirical Benchmarks & Performance Metrics
 
-Redis Streams consumer groups distribute jobs among workers.
+The project has been tested using Docker Compose with Python 3.13, Redis 7 Alpine, and the configured API and worker services.
 
-Atomic Redis Lua scripts are used for queue-capacity checks, enqueue operations, retry handling, and acknowledgement-related counter updates.
+The API, Redis connection, worker startup, metrics endpoint, and an end-to-end queued audit were verified.
 
-Failed jobs are retried up to a configured limit before being moved to a separate failed-job queue.
+The automated test suite reports 91 passing tests.
 
-Workers periodically attempt to recover abandoned messages using Redis Stream pending-message recovery mechanisms.
+Large-scale load benchmarks and statistically validated latency percentiles have not yet been established. Throughput, P50/P95/P99 latency, queue backlog under burst workloads, and precision/recall measurements remain to be benchmarked. No unmeasured performance figures are claimed.
 
-Graceful shutdown handling allows workers to finish their current operation before exiting.
+## 7. Trade-Off Analysis & Scalability Limits
 
-## 6. Scalability and Trade-offs
+Redis Streams and asynchronous workers separate incoming requests from audit execution, allowing worker capacity to scale independently.
 
-The architecture separates API ingestion and audit execution, allowing additional workers to be deployed independently.
+The current architecture prioritizes modularity, reliability, and traceability over premature optimization.
 
-For a target workload of 100,000 calls per day, the average arrival rate is approximately 1.16 calls per second. Actual capacity must also account for traffic bursts, semantic-model latency, and worker concurrency.
+At 10× throughput, potential bottlenecks include Redis queue capacity, worker concurrency, semantic model API latency, rate limits, and database operations.
 
-Redis Streams provides a lightweight asynchronous processing mechanism without introducing a more complex distributed messaging platform.
+Proposed improvements include horizontal worker scaling, queue partitioning, persistent Redis configuration, database indexing, bounded retries, and controlled concurrency for external model requests.
 
-Semantic evaluation improves contextual understanding but introduces external API latency, cost, and availability dependencies. Therefore, deterministic rules remain important for predictable safety checks.
+The 100,000-calls-per-day target is an architectural design objective, not a demonstrated production benchmark.
 
-## 7. Testing and Validation
+## 8. AI Assistance Audit Log
 
-The current automated test suite contains 91 passing tests.
+AI development assistance was used during implementation for architectural exploration, code generation, debugging, and documentation. Tools included ChatGPT and Google Gemini.
 
-Docker Compose deployment has been verified with three running services:
+One identified issue involved Redis consumer-group recovery. The worker initially encountered a `NOGROUP` error when attempting to recover abandoned messages before the consumer group existed.
 
-- FastAPI application.
-- Redis service.
-- Audit worker.
+The issue was diagnosed as an initialization-order problem. Consumer-group creation was moved ahead of abandoned-message recovery, ensuring that recovery operations execute against an initialized group.
 
-An end-to-end queue test confirmed successful job ingestion, worker execution, audit completion, acknowledgement, and a return of the outstanding-job counter to zero.
-
-Large-scale throughput, latency percentiles, and production-level reliability have not yet been established and require dedicated benchmarking.
-
-## 8. Limitations and Future Work
-
-Current implementation focuses on transcript-based auditing rather than direct audio processing.
-
-Future work includes production-scale load testing, richer monitoring, persistent audit reporting, expanded adversarial datasets, and real-time audio transcription integration.
-
-## 9. AI Assistance Disclosure
-
-AI assistance was used during development for architecture exploration, code generation, debugging, and test improvement.
-
-One important debugging issue occurred during Docker deployment: the worker attempted to recover abandoned jobs before the Redis consumer group existed. This caused a `NOGROUP` error and repeated container restarts. The issue was addressed by ensuring consumer-group creation before recovery.
-
-All generated code and design decisions were reviewed and tested during implementation.
+AI-generated suggestions were reviewed and tested rather than accepted without verification.
