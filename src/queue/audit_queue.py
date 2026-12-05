@@ -29,9 +29,13 @@ def ensure_consumer_group() -> None:
             raise
 
 
-def enqueue_audit(call_id: str, payload: dict) -> bool:
-    """Atomically enqueue a job if capacity is available."""
-
+def enqueue_audit(
+    call_id: str,
+    payload: dict,
+    fingerprint: str,
+    reservation_token: str,
+) -> bool:
+    """Atomically enqueue an audit with its reservation ownership."""
     result = redis_client.eval(
         """
         local count = tonumber(redis.call("GET", KEYS[2]) or "0")
@@ -44,6 +48,8 @@ def enqueue_audit(call_id: str, payload: dict) -> bool:
             "XADD", KEYS[1], "*",
             "call_id", ARGV[2],
             "payload", ARGV[3],
+            "fingerprint", ARGV[4],
+            "reservation_token", ARGV[5],
             "attempts", "0"
         )
 
@@ -59,9 +65,23 @@ def enqueue_audit(call_id: str, payload: dict) -> bool:
         MAX_PENDING_JOBS,
         call_id,
         json.dumps(payload),
+        fingerprint,
+        reservation_token,
     )
 
     return result == 1
+
+
+def _decode_job(message_id: str, data: dict) -> dict:
+    """Convert a Redis Stream message into an audit job."""
+    return {
+        "call_id": data["call_id"],
+        "payload": json.loads(data["payload"]),
+        "fingerprint": data.get("fingerprint", ""),
+        "reservation_token": data.get("reservation_token", ""),
+        "attempts": int(data.get("attempts", 0)),
+        "_message_id": message_id,
+    }
 
 
 def dequeue_audit(
@@ -69,7 +89,6 @@ def dequeue_audit(
     timeout: int = 5000,
 ) -> dict | None:
     """Retrieve a new job using a Redis Stream consumer group."""
-
     messages = redis_client.xreadgroup(
         AUDIT_GROUP_NAME,
         consumer_name,
@@ -84,17 +103,11 @@ def dequeue_audit(
     _, entries = messages[0]
     message_id, data = entries[0]
 
-    return {
-        "call_id": data["call_id"],
-        "payload": json.loads(data["payload"]),
-        "attempts": int(data["attempts"]),
-        "_message_id": message_id,
-    }
+    return _decode_job(message_id, data)
 
 
 def acknowledge_audit(job: dict) -> None:
     """Acknowledge a completed job and update metrics once."""
-
     redis_client.eval(
         """
         local acked = redis.call(
@@ -124,12 +137,13 @@ def acknowledge_audit(job: dict) -> None:
 
 def retry_audit(job: dict, max_retries: int = 3) -> None:
     """Atomically retry a job or move it to the failed queue."""
-
     attempts = job["attempts"] + 1
 
     failed_payload = json.dumps({
         "call_id": job["call_id"],
         "payload": job["payload"],
+        "fingerprint": job.get("fingerprint", ""),
+        "reservation_token": job.get("reservation_token", ""),
         "attempts": attempts,
     })
 
@@ -153,7 +167,6 @@ def retry_audit(job: dict, max_retries: int = 3) -> None:
         local max_retries = tonumber(ARGV[2])
 
         if attempts >= max_retries then
-
             -- Move permanently failed jobs to the failed queue.
             redis.call("RPUSH", KEYS[3], ARGV[3])
 
@@ -174,14 +187,14 @@ def retry_audit(job: dict, max_retries: int = 3) -> None:
 
                 redis.call("HINCRBY", KEYS[4], "failed", 1)
             end
-
         else
-
             -- Create the retry entry before acknowledging the original.
             redis.call(
                 "XADD", KEYS[1], "*",
                 "call_id", ARGV[6],
                 "payload", ARGV[7],
+                "fingerprint", ARGV[8],
+                "reservation_token", ARGV[9],
                 "attempts", tostring(attempts)
             )
 
@@ -206,6 +219,8 @@ def retry_audit(job: dict, max_retries: int = 3) -> None:
         job["_message_id"],
         job["call_id"],
         json.dumps(job["payload"]),
+        job.get("fingerprint", ""),
+        job.get("reservation_token", ""),
     )
 
 
@@ -214,7 +229,6 @@ def recover_abandoned_jobs(
     min_idle_time: int = 60_000,
 ) -> list[dict]:
     """Claim jobs abandoned by inactive workers."""
-
     next_id = "0-0"
     recovered_jobs = []
 
@@ -229,12 +243,7 @@ def recover_abandoned_jobs(
         )
 
         for message_id, data in messages:
-            recovered_jobs.append({
-                "call_id": data["call_id"],
-                "payload": json.loads(data["payload"]),
-                "attempts": int(data["attempts"]),
-                "_message_id": message_id,
-            })
+            recovered_jobs.append(_decode_job(message_id, data))
 
         if next_id == "0-0":
             break

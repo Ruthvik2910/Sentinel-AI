@@ -2,6 +2,9 @@
 # Import FastAPI components.
 from fastapi import FastAPI, HTTPException
 
+# Import JSONResponse for custom HTTP status codes.
+from fastapi.responses import JSONResponse
+
 # Manage application startup and shutdown.
 from contextlib import asynccontextmanager
 
@@ -31,11 +34,12 @@ from src.ingestion.ingestion_service import (
 
 from src.evaluation.audit_pipeline import run_audit
 
-# Import reservation and persistence functions.
+# Import reservation, persistence, and retrieval functions.
 from src.database.idempotency import (
     refresh_audit_heartbeat,
     save_audit_result,
     release_audit,
+    get_audit_record,
     HEARTBEAT_INTERVAL_SECONDS,
 )
 
@@ -44,6 +48,9 @@ from src.monitoring.metrics import (
     get_metrics,
     record_metric,
 )
+
+# Import asynchronous queue function.
+from src.queue.audit_queue import enqueue_audit
 
 
 # Create application logger.
@@ -58,7 +65,6 @@ def safe_record_metric(name: str, amount: int = 1) -> None:
         logger.exception("Failed to record metric: %s", name)
 
 
-# Maintain reservation ownership while an audit is running.
 def maintain_reservation_heartbeat(
     call_id: str,
     fingerprint: str,
@@ -66,6 +72,7 @@ def maintain_reservation_heartbeat(
     stop_event: Event,
     ownership_lost: Event,
 ):
+    """Maintain reservation ownership while an audit is running."""
     while not stop_event.wait(HEARTBEAT_INTERVAL_SECONDS):
         try:
             refreshed = refresh_audit_heartbeat(
@@ -150,7 +157,7 @@ def metrics_endpoint():
         )
 
 
-# Submit and execute an audit.
+# Submit and execute an audit synchronously.
 @app.post("/audit")
 def submit_audit(request: CallAuditRequest):
 
@@ -329,3 +336,110 @@ def submit_audit(request: CallAuditRequest):
 
         safe_record_metric("processing_time_ms_total", elapsed_ms)
         safe_record_metric("processing_time_samples")
+
+
+# Submit an audit asynchronously through Redis.
+@app.post("/audit/queue", status_code=202)
+def queue_audit(request: CallAuditRequest):
+
+    fingerprint, reservation = reserve_call_audit(request)
+
+    status = reservation["status"]
+
+    # Return cached result for an already completed audit.
+    if status == "completed":
+        return {
+            "status": "completed",
+            "call_id": request.call_id,
+            "duplicate": True,
+            "result": reservation.get("result"),
+        }
+
+    # Reject an audit that is already in progress.
+    if status == "in_progress":
+        raise HTTPException(
+            status_code=409,
+            detail="An audit for this call is already in progress.",
+        )
+
+    # Reject conflicting or unexpected reservation states.
+    if status != "reserved":
+        raise HTTPException(
+            status_code=409,
+            detail=reservation,
+        )
+
+    reservation_token = reservation["reservation_token"]
+
+    try:
+        # Atomically enqueue the audit with reservation ownership.
+        accepted = enqueue_audit(
+            call_id=request.call_id,
+            payload=request.model_dump(mode="json"),
+            fingerprint=fingerprint,
+            reservation_token=reservation_token,
+        )
+
+        # Release the reservation if the queue is full.
+        if not accepted:
+            release_audit(
+                request.call_id,
+                fingerprint,
+                reservation_token,
+            )
+
+            raise HTTPException(
+                status_code=503,
+                detail="Audit queue is full. Try again later.",
+            )
+
+        return {
+            "status": "queued",
+            "call_id": request.call_id,
+            "duplicate": False,
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+        # Release the reservation if enqueueing fails.
+        release_audit(
+            request.call_id,
+            fingerprint,
+            reservation_token,
+        )
+
+        logger.exception(
+            "Failed to enqueue audit for call_id=%s",
+            request.call_id,
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not enqueue audit: {str(error)}",
+        )
+
+
+# Retrieve the status and result of an audit.
+@app.get("/audit/{call_id}")
+def get_audit_status(call_id: str):
+
+    record = get_audit_record(call_id)
+
+    # Return 404 if the audit does not exist.
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Audit record not found.",
+        )
+
+    # Return 202 while the audit is being processed.
+    if record["status"] == "in_progress":
+        return JSONResponse(
+            status_code=202,
+            content=record,
+        )
+
+    # Return the completed audit result.
+    return record

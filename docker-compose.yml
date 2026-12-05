@@ -22,6 +22,8 @@ services:
       - .env
     environment:
       REDIS_HOST: redis
+    volumes:
+      - sentinel_data:/app/data
     depends_on:
       redis:
         condition: service_healthy
@@ -35,7 +37,12 @@ services:
       - .env
     environment:
       REDIS_HOST: redis
+    volumes:
+      - sentinel_data:/app/data
     depends_on:
       redis:
         condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  sentinel_data:
